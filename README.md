@@ -27,10 +27,17 @@ Exactly-once webhook processing with automatic deduplication. Models a Stripe-st
 
 ## How It Works
 
-The `event_id` from Stripe's webhook payload becomes the Resonate promise ID:
+The `event_id` from Stripe's webhook payload becomes the Resonate promise ID (`main.py`):
+
+<!-- sotto self:main.py#dedup -->
 
 ```python
-resonate.run(f"webhook/{event['event_id']}", process_payment, event, simulate_crash)
+resonate.run(
+    f"webhook/{event['event_id']}",
+    process_payment,
+    event,
+    SIMULATE_CRASH,
+)
 ```
 
 If Stripe retries the same `event_id`, Resonate finds the existing promise and returns it immediately — without re-executing. No database deduplication table required. No Redis lock. The durability guarantee comes for free.
@@ -125,22 +132,39 @@ Mode: CRASH (payment processor times out on first attempt, retries once)
 
 The entire workflow is a small async function in [`workflow.py`](workflow.py):
 
+<!-- sotto self:workflow.py#workflow -->
+
 ```python
-async def process_payment(ctx, event, simulate_crash):
+async def process_payment(
+    ctx: Context, event: WebhookEvent, simulate_crash: bool
+) -> PaymentResult:
+    # Step 1: Validate signature and event structure
     await ctx.run(validate_event, event)
+
+    # Step 2: Charge the card — checkpointed.
+    # If this crashes and retries, we call the payment processor exactly once.
+    # If a duplicate webhook arrives with the same event_id, this step is
+    # returned from cache — the processor is never called again.
     charge_id = await ctx.run(charge_card, event, simulate_crash)
+
+    # Step 3: Send receipt
     await ctx.run(send_receipt, event, charge_id)
+
+    # Step 4: Update accounting ledger
     result = await ctx.run(update_ledger, event, charge_id)
+
     return result
 ```
 
-Resonate is constructed inside a FastAPI lifespan so it starts within the running event loop:
+Resonate is constructed inside a FastAPI lifespan so it starts within the running event loop (`main.py`):
+
+<!-- sotto self:main.py#lifespan+app -->
 
 ```python
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global resonate
-    resonate = Resonate(url=RESONATE_URL)
+    resonate = Resonate(url=_RESONATE_URL)
     resonate.register(process_payment)
     yield
     await resonate.stop()
@@ -148,10 +172,17 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 ```
 
-The deduplication is in the webhook handler, one line:
+The deduplication is in the webhook handler:
+
+<!-- sotto self:main.py#dedup -->
 
 ```python
-resonate.run(f"webhook/{event['event_id']}", process_payment, event, False)
+resonate.run(
+    f"webhook/{event['event_id']}",
+    process_payment,
+    event,
+    SIMULATE_CRASH,
+)
 ```
 
 That's it. If `event_id` already exists in the promise store, Resonate returns the cached result. If not, it creates a new execution.

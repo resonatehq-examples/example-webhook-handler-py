@@ -135,6 +135,7 @@ async def update_ledger(
 # Workflow orchestrator
 # ---------------------------------------------------------------------------
 
+# #region workflow
 async def process_payment(
     ctx: Context, event: WebhookEvent, simulate_crash: bool
 ) -> PaymentResult:
@@ -154,3 +155,4 @@ async def process_payment(
     result = await ctx.run(update_ledger, event, charge_id)
 
     return result
+# #endregion
