@@ -42,6 +42,8 @@ resonate.run(
 
 If Stripe retries the same `event_id`, Resonate finds the existing promise and returns it immediately — without re-executing. No database deduplication table required. No Redis lock. The durability guarantee comes for free.
 
+(`SIMULATE_CRASH` is just this demo's `--crash` flag threaded through to the charge step, so you can watch a mid-workflow failure recover. It is not part of the pattern.)
+
 ## Prerequisites
 
 - Python 3.12+
@@ -156,7 +158,7 @@ async def process_payment(
     return result
 ```
 
-Resonate is constructed inside a FastAPI lifespan so it starts within the running event loop (`main.py`):
+Resonate is constructed inside a FastAPI lifespan so it starts within the running event loop (`main.py`). `_RESONATE_URL` is just this module's copy of the `RESONATE_URL` environment variable — see [Running against a Resonate Server](#running-against-a-resonate-server) below:
 
 <!-- sotto self:main.py#lifespan+app -->
 
@@ -172,20 +174,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 ```
 
-The deduplication is in the webhook handler:
-
-<!-- sotto self:main.py#dedup -->
-
-```python
-resonate.run(
-    f"webhook/{event['event_id']}",
-    process_payment,
-    event,
-    SIMULATE_CRASH,
-)
-```
-
-That's it. If `event_id` already exists in the promise store, Resonate returns the cached result. If not, it creates a new execution.
+The webhook handler itself is the `resonate.run(...)` call shown under [How It Works](#how-it-works) — the promise ID carries the deduplication, so there is nothing else to write.
 
 ## File Structure
 
@@ -196,12 +185,6 @@ example-webhook-handler-py/
 ├── pyproject.toml
 └── .python-version
 ```
-
-## Dedup by promise ID
-
-The deduplication mechanism is the promise ID itself. When the webhook handler calls `resonate.run(event_id, process_payment, ...)`, the `event_id` becomes the durable promise ID. A second invocation with the same `event_id` returns the cached result of the first — no re-execution, no double-charge, no separate idempotency table to maintain.
-
-The same mechanism that provides durability provides idempotency. That's it.
 
 ## Running against a Resonate Server
 
