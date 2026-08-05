@@ -44,6 +44,7 @@ SIMULATE_CRASH = "--crash" in sys.argv
 resonate: Resonate | None = None
 
 
+# #region lifespan
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global resonate
@@ -51,13 +52,16 @@ async def lifespan(app: FastAPI):
     resonate.register(process_payment)
     yield
     await resonate.stop()
+# #endregion
 
 
 # ---------------------------------------------------------------------------
 # FastAPI webhook server
 # ---------------------------------------------------------------------------
 
+# #region app
 app = FastAPI(lifespan=lifespan)
+# #endregion
 
 
 @app.post("/webhook")
@@ -77,12 +81,14 @@ async def webhook(request: Request) -> dict[str, Any]:
 
     # Fire and forget — Stripe needs a fast 200 OK (within 5 seconds).
     # Processing happens durably in the background.
+    # #region dedup
     resonate.run(
         f"webhook/{event['event_id']}",
         process_payment,
         event,
         SIMULATE_CRASH,
     )
+    # #endregion
 
     # Acknowledge receipt immediately
     return {"received": True}

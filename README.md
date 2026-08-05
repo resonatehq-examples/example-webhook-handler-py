@@ -27,13 +27,22 @@ Exactly-once webhook processing with automatic deduplication. Models a Stripe-st
 
 ## How It Works
 
-The `event_id` from Stripe's webhook payload becomes the Resonate promise ID:
+The `event_id` from Stripe's webhook payload becomes the Resonate promise ID (`main.py`):
+
+<!-- sotto self:main.py#dedup -->
 
 ```python
-resonate.run(f"webhook/{event['event_id']}", process_payment, event, simulate_crash)
+resonate.run(
+    f"webhook/{event['event_id']}",
+    process_payment,
+    event,
+    SIMULATE_CRASH,
+)
 ```
 
 If Stripe retries the same `event_id`, Resonate finds the existing promise and returns it immediately — without re-executing. No database deduplication table required. No Redis lock. The durability guarantee comes for free.
+
+(`SIMULATE_CRASH` is just this demo's `--crash` flag threaded through to the charge step, so you can watch a mid-workflow failure recover. It is not part of the pattern.)
 
 ## Prerequisites
 
@@ -125,22 +134,39 @@ Mode: CRASH (payment processor times out on first attempt, retries once)
 
 The entire workflow is a small async function in [`workflow.py`](workflow.py):
 
+<!-- sotto self:workflow.py#workflow -->
+
 ```python
-async def process_payment(ctx, event, simulate_crash):
+async def process_payment(
+    ctx: Context, event: WebhookEvent, simulate_crash: bool
+) -> PaymentResult:
+    # Step 1: Validate signature and event structure
     await ctx.run(validate_event, event)
+
+    # Step 2: Charge the card — checkpointed.
+    # If this crashes and retries, we call the payment processor exactly once.
+    # If a duplicate webhook arrives with the same event_id, this step is
+    # returned from cache — the processor is never called again.
     charge_id = await ctx.run(charge_card, event, simulate_crash)
+
+    # Step 3: Send receipt
     await ctx.run(send_receipt, event, charge_id)
+
+    # Step 4: Update accounting ledger
     result = await ctx.run(update_ledger, event, charge_id)
+
     return result
 ```
 
-Resonate is constructed inside a FastAPI lifespan so it starts within the running event loop:
+Resonate is constructed inside a FastAPI lifespan so it starts within the running event loop (`main.py`). `_RESONATE_URL` is just this module's copy of the `RESONATE_URL` environment variable — see [Running against a Resonate Server](#running-against-a-resonate-server) below:
+
+<!-- sotto self:main.py#lifespan+app -->
 
 ```python
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global resonate
-    resonate = Resonate(url=RESONATE_URL)
+    resonate = Resonate(url=_RESONATE_URL)
     resonate.register(process_payment)
     yield
     await resonate.stop()
@@ -148,13 +174,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 ```
 
-The deduplication is in the webhook handler, one line:
-
-```python
-resonate.run(f"webhook/{event['event_id']}", process_payment, event, False)
-```
-
-That's it. If `event_id` already exists in the promise store, Resonate returns the cached result. If not, it creates a new execution.
+The webhook handler itself is the `resonate.run(...)` call shown under [How It Works](#how-it-works) — the promise ID carries the deduplication, so there is nothing else to write.
 
 ## File Structure
 
@@ -165,12 +185,6 @@ example-webhook-handler-py/
 ├── pyproject.toml
 └── .python-version
 ```
-
-## Dedup by promise ID
-
-The deduplication mechanism is the promise ID itself. When the webhook handler calls `resonate.run(event_id, process_payment, ...)`, the `event_id` becomes the durable promise ID. A second invocation with the same `event_id` returns the cached result of the first — no re-execution, no double-charge, no separate idempotency table to maintain.
-
-The same mechanism that provides durability provides idempotency. That's it.
 
 ## Running against a Resonate Server
 
